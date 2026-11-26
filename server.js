@@ -971,13 +971,20 @@ app.get("/api/admin/turnos-sede", async (req, res) => {
     return res
       .status(400)
       .json({ status: "error", message: "Falta id_sede_dp." });
+  // Por defecto: desde 7 días atrás (antes traía toda la historia; Italiano
+  // tiene miles de turnos desde enero). ?desde=YYYY-MM-DD para ver más atrás.
+  const desde = req.query.desde
+    ? new Date(req.query.desde + "T00:00:00-03:00")
+    : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   try {
     const { data, error } = await supabase
       .from("turnos")
       .select("*")
       .eq("id_sede_dp", id_sede_dp)
-      .neq("estado", "Cancelado") // <-- ÚNICA LÍNEA NUEVA
-      .order("fecha_inicio", { ascending: true });
+      .neq("estado", "Cancelado")
+      .gte("fecha_inicio", desde.toISOString())
+      .order("fecha_inicio", { ascending: true })
+      .limit(3000);
     if (error) throw error;
     res.json({ status: "success", turnos: data });
   } catch (e) {
@@ -989,11 +996,24 @@ app.post("/api/admin/turnos-sede/cancelar", async (req, res) => {
   if (!id)
     return res.status(400).json({ status: "error", message: "Falta id." });
   try {
-    const { error } = await supabase
+    const { data: anulados, error } = await supabase
       .from("turnos")
       .update({ estado: "Cancelado" })
-      .eq("id", id);
+      .eq("id", id)
+      .eq("estado", "Confirmado")
+      .select("id, id_evento_calendar");
     if (error) throw error;
+    if (!anulados || !anulados.length)
+      return res.json({ status: "error", message: "El turno no existe o ya estaba anulado." });
+    // Si el turno había entrado por Google Calendar, anularlo también allá
+    const idEvento = anulados[0].id_evento_calendar;
+    if (idEvento) {
+      try {
+        await axios.post(APPS_SCRIPT_URL, { action: "cancelAppointment", eventId: idEvento });
+      } catch (e) {
+        console.error("No se pudo anular en Calendar:", idEvento, e.message);
+      }
+    }
     res.json({ status: "success" });
   } catch (e) {
     res.status(500).json({ status: "error", message: e.message });
